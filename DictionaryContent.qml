@@ -15,6 +15,14 @@ Column {
   property color accentColor: Color.accent
   property string fontFamily: Style.font.family
   property real maxFlickHeight: Style.space(460)
+  property bool showWelcome: false
+
+  readonly property bool hasContent: Boolean(
+    (service && service.loading) ||
+    (service && service.currentResult) ||
+    (service && service.error && service.error !== "") ||
+    (root.showWelcome && service && !service.loading && !service.currentResult && (!service.error || service.error === ""))
+  )
 
   signal closeRequested()
 
@@ -57,6 +65,9 @@ Column {
       onAccepted: {
         if (text.trim() !== "") {
           root.searchWord(text.trim())
+        } else if (service) {
+          service.currentResult = null
+          service.error = ""
         }
       }
 
@@ -64,12 +75,20 @@ Column {
         if (text.trim() !== "") {
           root.searchWord(text.trim())
           event.accepted = true
+        } else if (service) {
+          service.currentResult = null
+          service.error = ""
+          event.accepted = true
         }
       }
 
       Keys.onEnterPressed: function(event) {
         if (text.trim() !== "") {
           root.searchWord(text.trim())
+          event.accepted = true
+        } else if (service) {
+          service.currentResult = null
+          service.error = ""
           event.accepted = true
         }
       }
@@ -160,13 +179,15 @@ Column {
 
   PanelSeparator {
     width: parent.width
+    visible: root.hasContent
   }
 
   // ------------------------------------------------------------- Scrollable Results
   Flickable {
     id: resultsFlick
     width: parent.width
-    height: Math.min(root.maxFlickHeight, contentHeight)
+    visible: root.hasContent
+    height: visible ? Math.min(root.maxFlickHeight, contentHeight) : 0
     contentWidth: width
     contentHeight: resultsColumn.implicitHeight
     clip: true
@@ -577,7 +598,7 @@ Column {
       Column {
         width: parent.width
         spacing: Style.space(10)
-        visible: service && !service.loading && !service.currentResult && (!service.error || service.error === "")
+        visible: root.showWelcome && service && !service.loading && !service.currentResult && (!service.error || service.error === "")
 
         Item { height: Style.space(20); width: 1 }
 

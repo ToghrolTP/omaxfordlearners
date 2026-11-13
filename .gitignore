@@ -4,3 +4,4 @@ playground.py
 __pycache__/
 *.pyc
 tests/__pycache__/
+graphify-out/

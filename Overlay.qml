@@ -141,6 +141,7 @@ Item {
         foreground: root.foreground
         accentColor: Color.accent
         fontFamily: root.fontFamily
+        showWelcome: true
         maxFlickHeight: card.height - card.contentTopInset - card.contentBottomInset - Style.space(90)
         onCloseRequested: root.dismiss()
       }
