@@ -59,7 +59,7 @@ check_prerequisites() {
   log_step "Checking system prerequisites..."
 
   local missing=()
-  for cmd in python3 quickshell omarchy omarchy-plugin-validate; do
+  for cmd in curl jq quickshell omarchy omarchy-plugin-validate; do
     if ! command -v "$cmd" &>/dev/null; then
       missing+=("$cmd")
     fi
@@ -67,10 +67,10 @@ check_prerequisites() {
 
   if [ ${#missing[@]} -gt 0 ]; then
     log_err "Missing required dependencies: ${missing[*]}"
-    echo -e "   Please ensure Omarchy and Quickshell are properly installed."
+    echo -e "   Please ensure Omarchy, Quickshell, curl, and jq are properly installed."
     exit 1
   fi
-  log_ok "Required dependencies found (python3, quickshell, omarchy)"
+  log_ok "Required dependencies found (curl, jq, quickshell, omarchy)"
 
   if ! command -v mpv &>/dev/null; then
     log_warn "mpv is not installed. Native pronunciation audio playback requires mpv."

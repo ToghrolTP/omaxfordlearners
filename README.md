@@ -7,7 +7,7 @@
 [![Omarchy Plugin](https://img.shields.io/badge/Omarchy-Quattro%20Plugin-blue)](https://github.com/ToghrolTP/omaxfordlearners)
 [![Marketplace](https://img.shields.io/badge/Omarchy_Marketplace-ready-brightgreen)](https://plugins.omarchy.org)
 [![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
-[![Python 3](https://img.shields.io/badge/python-3.8+-blue.svg)](https://www.python.org/)
+[![QML/JS + curl](https://img.shields.io/badge/Stack-QML%2FJS%20%2B%20curl-blue)](https://curl.se/)
 
 An authentic, native Oxford Advanced Learner's Dictionary (OALD) desktop and bar plugin for the **Omarchy shell** (Quickshell / Hyprland).
 
@@ -41,11 +41,11 @@ Look up English words, grammatical forms, definitions, real-world examples, and 
 - **Phonetic IPA Transcriptions**: Clean International Phonetic Alphabet (IPA) transcriptions for both UK and US accents.
 - **Word Origin & Etymology**: Historical origins and etymology cards.
 - **Intelligent "Did You Mean" Suggestions**: When a word is misspelled or not found, provides interactive suggestion badges you can click to search instantly.
-- **Ultra-Fast Local Caching**: Automatic persistent caching in `~/.cache/omaxfordlearners/` — repeated lookups resolve in milliseconds (~0ms latency) and are available offline.
+- **Ultra-Fast Two-Tier Caching**: Instant in-memory session cache (`<1 ms`) backed by persistent disk caching in `~/.cache/omaxfordlearners/` via Quickshell `FileView` — repeated lookups resolve immediately and remain available offline.
 - **Input & Clipboard Sanitization**: Built-in protection against binary data, control characters, or oversized clipboard buffers.
-- **60fps Fluid & Non-Blocking**: Network requests and audio streaming run out-of-process via Quickshell's asynchronous `Process` APIs, keeping the shell UI perfectly smooth.
+- **60fps Fluid & Non-Blocking**: Compressed HTTPS lookups via `curl` and audio streaming via `mpv` run out-of-process through Quickshell's asynchronous `Process` APIs, keeping the shell UI perfectly smooth.
 - **Native Omarchy Design**: Built using Omarchy Quattro tokens (`qs.Commons.Style`, `qs.Commons.Color`, `qs.Ui.KeyboardPanel`, `BorderSurface`) to automatically inherit any active Omarchy theme.
-- **Desktop & CLI Friendly**: Includes full IPC support for global Hyprland keybindings, as well as a standalone CLI tool (`oxford_lookup.py`).
+- **Desktop & CLI Friendly**: Includes full IPC support for global Hyprland keybindings, as well as a standalone CLI tool (`lookup_cli.mjs`).
 
 ---
 
@@ -72,7 +72,7 @@ To also integrate Oxford Dictionary into your system application launchers (**Ro
 
 ```bash
 # Run the installer from your plugin directory:
-cd ~/.config/omarchy/plugins/omaxfordlearners
+cd ~/.config/omarchy/plugins/toghroltp.omaxfordlearners
 ./install.sh
 ```
 
@@ -85,8 +85,9 @@ To uninstall desktop entries, binaries, and icons:
 
 ## System Requirements & Security
 
-- **Python 3** (`python3`): Pre-installed on Arch Linux / Omarchy.
+- **curl & jq**: Pre-installed on Arch Linux / Omarchy (the plugin runs natively in pure QML/JS + `curl` with zero Python or Node.js dependency required for the UI/overlay).
 - **mpv** (`mpv`): Recommended for native audio pronunciation playback (available via system packages `mpv`).
+- **Node.js** (`node`): Optional — required only for standalone terminal CLI mode (`omaxfordlearners --cli` or `./lookup_cli.mjs`).
 - **Quickshell & Omarchy Shell**: Standard desktop environment.
 
 > [!NOTE]
@@ -123,19 +124,19 @@ The backend engine can also be used directly from your terminal:
 
 ```bash
 # Standard lookup (outputs structured JSON)
-./oxford_lookup.py serendipity
+./lookup_cli.mjs serendipity
 
 # Play British pronunciation audio
-./oxford_lookup.py serendipity --play-uk
+./lookup_cli.mjs serendipity --play-uk
 
 # Play American pronunciation audio
-./oxford_lookup.py serendipity --play-us
+./lookup_cli.mjs serendipity --play-us
 
 # Bypass local cache
-./oxford_lookup.py serendipity --no-cache
+./lookup_cli.mjs serendipity --no-cache
 
 # Clear cached entries
-./oxford_lookup.py --clear-cache
+./lookup_cli.mjs --clear-cache
 ```
 
 ### JSON Structure
@@ -172,10 +173,12 @@ The backend engine can also be used directly from your terminal:
 
 ## Testing & Quality Assurance
 
-Run the Python unit test suite:
+Run the Node.js unit and CLI test suites:
 
 ```bash
-python3 -m unittest discover tests -v
+node tests/test_model.mjs
+node tests/test_lookup_cli.mjs
+node tests/test_dynamic_resize.mjs
 ```
 
 Validate QML syntax and imports:

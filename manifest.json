@@ -2,7 +2,7 @@
   "schemaVersion": 1,
   "id": "toghroltp.omaxfordlearners",
   "name": "Oxford Dictionary",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "author": "Toghrol",
   "license": "MIT",
   "description": "Oxford Advanced Learner's Dictionary search, definitions, and native pronunciation in your Omarchy bar.",

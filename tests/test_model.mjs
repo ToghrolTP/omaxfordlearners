@@ -2,6 +2,7 @@ import fs from "node:fs";
 import vm from "node:vm";
 import assert from "node:assert/strict";
 import path from "node:path";
+import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -12,7 +13,27 @@ const context = {};
 vm.createContext(context);
 vm.runInContext(code, context);
 
-const { cleanWord, isValidWord, isBinaryOrGarbage, formatPos } = context;
+const {
+  cleanWord,
+  isValidWord,
+  isBinaryOrGarbage,
+  formatPos,
+  decodeHtmlEntities,
+  cleanText,
+  isSafeAudioUrl,
+  isValidTerm,
+  sanitizeInvalidTermPreview,
+  buildLookupUrl,
+  buildCurlArgs,
+  extractCurlResponse,
+  cacheFilename,
+  parseDictionaryHtml,
+  validateCachedPayload,
+  CURL_STATUS_MARKER,
+  MAX_HTML_BYTES,
+  MAX_SENSES,
+  MAX_EXAMPLES_PER_SENSE,
+} = context;
 
 // Format POS tests
 assert.equal(formatPos("noun"), "n.");
@@ -52,4 +73,197 @@ assert.equal(isValidWord("mother-in-law"), true);
 assert.equal(isValidWord("take off"), true);
 assert.equal(isValidWord("café"), true);
 
-console.log("All Model.js security and sanitization tests passed!");
+// decodeHtmlEntities: named, decimal, hex, single-pass, invalid code points
+assert.equal(decodeHtmlEntities("Tom &amp; Jerry &apos;s &mdash; &ldquo;hi&rdquo; &copy; &eacute; &OElig;"), "Tom & Jerry 's \u2014 \u201Chi\u201D \u00A9 \u00E9 \u0152");
+assert.equal(decodeHtmlEntities("&#39;&#x27;&#8212;&#x1F600;"), "''\u2014\u{1F600}");
+assert.equal(decodeHtmlEntities("&amp;lt;script&amp;gt;"), "&lt;script&gt;");
+assert.equal(decodeHtmlEntities("&#99999999;&#xD800;&#xDFFF;&unknown;"), "&#99999999;&#xD800;&#xDFFF;&unknown;");
+assert.equal(decodeHtmlEntities(""), "");
+assert.equal(decodeHtmlEntities(null), "");
+
+// cleanText HTML tag stripping and entity decoding parity
+assert.equal(cleanText("<span>Hello &amp; <b>World!</b>&#39;s</span>\n  test  "), "Hello & World!'s test");
+assert.equal(cleanText("a&nbsp;&nbsp;b"), "a b");
+assert.equal(cleanText(""), "");
+assert.equal(cleanText(null), "");
+
+// isSafeAudioUrl
+assert.equal(isSafeAudioUrl("https://www.oxfordlearnersdictionaries.com/media/english/uk_pron/c/cle/clear/clear__gb_1.mp3"), true);
+assert.equal(isSafeAudioUrl("http://example.com/audio.mp3"), false);
+assert.equal(isSafeAudioUrl("javascript:alert(1)"), false);
+assert.equal(isSafeAudioUrl("https://example.com/a b.mp3"), false);
+assert.equal(isSafeAudioUrl("https://example.com/\"x\".mp3"), false);
+assert.equal(isSafeAudioUrl("https://example.com/a\nb.mp3"), false);
+assert.equal(isSafeAudioUrl("https://example.com/" + "a".repeat(500)), false);
+assert.equal(isSafeAudioUrl(""), false);
+assert.equal(isSafeAudioUrl(null), false);
+
+// isValidTerm parity
+assert.equal(isValidTerm("serendipity"), true);
+assert.equal(isValidTerm("take off"), true);
+assert.equal(isValidTerm("mother-in-law"), true);
+assert.equal(isValidTerm("café"), true);
+assert.equal(isValidTerm(""), false);
+assert.equal(isValidTerm("\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"), false);
+assert.equal(isValidTerm("hello\x00world"), false);
+assert.equal(isValidTerm("a".repeat(101)), false);
+assert.equal(isValidTerm("---"), false);
+assert.equal(isValidTerm("line1\nline2"), false);
+assert.equal(isValidTerm("<img src=\"http://attacker.com/leak\">"), false);
+assert.equal(isValidTerm("word<img src=\"http://attacker.com/leak\">"), false);
+assert.equal(isValidTerm("<script>alert(1)</script>"), false);
+assert.equal(isValidTerm("<p>test</p>"), false);
+assert.equal(isValidTerm("\uD800"), false);
+assert.equal(isValidTerm("\uFFFD"), false);
+
+// sanitizeInvalidTermPreview
+assert.equal(sanitizeInvalidTermPreview("<img src=\"https://attacker.site/track.png\">"), "");
+assert.equal(sanitizeInvalidTermPreview("a".repeat(30)), "a".repeat(24) + "\u2026");
+
+// buildLookupUrl & buildCurlArgs
+assert.equal(buildLookupUrl(" take off "), "https://www.oxfordlearnersdictionaries.com/search/english/?q=take%20off");
+const curlArgs = buildCurlArgs("serendipity");
+assert.equal(curlArgs[0], "curl");
+assert.ok(curlArgs.includes("--compressed"));
+assert.ok(!curlArgs.includes("-f"));
+assert.ok(curlArgs.includes("--proto"));
+assert.ok(curlArgs.includes("=https"));
+assert.equal(curlArgs[curlArgs.length - 1], "https://www.oxfordlearnersdictionaries.com/search/english/?q=serendipity");
+
+// extractCurlResponse
+const okResp = extractCurlResponse(`<html>ok</html>\n${CURL_STATUS_MARKER}200\n`);
+assert.equal(okResp.httpCode, 200);
+assert.equal(okResp.body, "<html>ok</html>");
+const empty404 = extractCurlResponse(`\n${CURL_STATUS_MARKER}404`);
+assert.equal(empty404.httpCode, 404);
+assert.equal(empty404.body, "");
+const bigResp = extractCurlResponse(`${"x".repeat(MAX_HTML_BYTES + 100)}\n${CURL_STATUS_MARKER}200`);
+assert.equal(bigResp.httpCode, 200);
+assert.equal(bigResp.body.length, MAX_HTML_BYTES);
+
+// cacheFilename parity with existing Python cache files
+const clearMd5 = crypto.createHash("md5").update("clear", "utf8").digest("hex");
+assert.equal(cacheFilename("Clear ", clearMd5), "clear_01bc6f8e.json");
+const takeOffMd5 = crypto.createHash("md5").update("take off", "utf8").digest("hex");
+assert.equal(cacheFilename("take off", takeOffMd5), `take_off_${takeOffMd5.slice(0, 8)}.json`);
+const hyphenMd5 = crypto.createHash("md5").update("mother-in-law", "utf8").digest("hex");
+assert.equal(cacheFilename("mother-in-law", hyphenMd5), `mother-in-law_${hyphenMd5.slice(0, 8)}.json`);
+
+// parseDictionaryHtml - found word
+const sampleFoundHtml = `
+<html>
+<body>
+  <h1 class="headword">serendipity</h1>
+  <span class="pos">noun</span>
+  <div class="phons_br">
+    <span class="phon">/ˌserənˈdɪpəti/</span>
+    <div class="sound audio_play_button icon-audio" data-src-mp3="https://audio.example.com/uk.mp3"></div>
+  </div>
+  <div class="phons_n_am">
+    <span class="phon">/ˌserənˈdɪpəti/</span>
+    <div class="sound audio_play_button icon-audio" data-src-mp3="https://audio.example.com/us.mp3"></div>
+  </div>
+  <span class="grammar">[uncountable]</span>
+  <ol class="senses_multiple">
+    <li class="sense">
+      <span class="def">the fact of something pleasant happening by chance</span>
+      <ul class="examples">
+        <li class="example"><span class="x">Meeting her was true serendipity!</span></li>
+      </ul>
+    </li>
+    <li class="sense">
+      <span class="grammar">[countable]</span>
+      <span class="def">a second sense &amp; example</span>
+    </li>
+  </ol>
+  <span class="unbox" unboxtype="wordorigin">
+    <span class="box_title">Word Origin</span>
+    <span class="body"><span class="p">Coined by Horace Walpole in 1754.</span></span>
+  </span>
+</body>
+</html>
+`;
+const parsedFound = parseDictionaryHtml(sampleFoundHtml, "serendipity");
+assert.equal(parsedFound.found, true);
+assert.equal(parsedFound.term, "serendipity");
+assert.equal(parsedFound.pos, "noun");
+assert.equal(parsedFound.pronunciation.uk.phonetic, "/ˌserənˈdɪpəti/");
+assert.equal(parsedFound.pronunciation.uk.audio, "https://audio.example.com/uk.mp3");
+assert.equal(parsedFound.pronunciation.us.phonetic, "/ˌserənˈdɪpəti/");
+assert.equal(parsedFound.pronunciation.us.audio, "https://audio.example.com/us.mp3");
+assert.equal(parsedFound.senses.length, 2);
+assert.equal(parsedFound.senses[0].grammar, "[uncountable]");
+assert.equal(parsedFound.senses[0].definition, "the fact of something pleasant happening by chance");
+assert.deepEqual([...parsedFound.senses[0].examples], ["Meeting her was true serendipity!"]);
+assert.equal(parsedFound.senses[1].grammar, "[countable]");
+assert.equal(parsedFound.senses[1].definition, "a second sense & example");
+assert.deepEqual([...parsedFound.senses[1].examples], []);
+assert.ok(parsedFound.word_origin.includes("1754"));
+
+// parseDictionaryHtml - filters unsafe audio URLs
+const unsafeAudioHtml = `
+<h1 class="headword">test</h1>
+<div class="phons_br"><span class="phon">/test/</span><div data-src-mp3="http://insecure.example.com/a.mp3"></div></div>
+<div class="phons_n_am"><span class="phon">/test/</span><div data-src-mp3="javascript:alert(1)"></div></div>
+`;
+const parsedUnsafeAudio = parseDictionaryHtml(unsafeAudioHtml, "test");
+assert.equal(parsedUnsafeAudio.pronunciation.uk.audio, null);
+assert.equal(parsedUnsafeAudio.pronunciation.us.audio, null);
+
+// parseDictionaryHtml - Did You Mean suggestions (dym-link & fallback)
+const dymHtml = `
+<html><body>
+  <div id="didyoumean">Did you mean:</div>
+  <ul class="result-list">
+    <li><a href="..." class="dym-link">serendipity</a></li>
+    <li><a href="..." class="dym-link">serendipity</a></li>
+    <li><a href="..." class="dym-link">English</a></li>
+    <li><a href="..." class="dym-link">serendipities</a></li>
+  </ul>
+</body></html>
+`;
+const parsedDym = parseDictionaryHtml(dymHtml, "serendipiti<script>");
+assert.equal(parsedDym.found, false);
+assert.equal(parsedDym.term, "serendipiti");
+assert.deepEqual([...parsedDym.suggestions], ["serendipity", "serendipities"]);
+
+const fallbackDymHtml = `
+<html><body>
+  <ul>
+    <li><a href="https://www.oxfordlearnersdictionaries.com/definition/english/clear_1">clear</a></li>
+    <li><a href="https://www.oxfordlearnersdictionaries.com/definition/english/clearly">clearly</a></li>
+  </ul>
+</body></html>
+`;
+const parsedFallbackDym = parseDictionaryHtml(fallbackDymHtml, "clera");
+assert.equal(parsedFallbackDym.found, false);
+assert.deepEqual([...parsedFallbackDym.suggestions], ["clear", "clearly"]);
+
+// validateCachedPayload
+const validCache = validateCachedPayload(parsedFound);
+assert.ok(validCache);
+assert.equal(validCache.term, "serendipity");
+assert.equal(validateCachedPayload(null), null);
+assert.equal(validateCachedPayload({ found: false, term: "x", senses: [] }), null);
+assert.equal(validateCachedPayload({ found: true, term: "<script>", senses: [] }), null);
+assert.equal(validateCachedPayload({ found: true, term: "ok", senses: "bad" }), null);
+
+const taintedCache = validateCachedPayload({
+  found: true,
+  term: "test",
+  pos: "noun",
+  pronunciation: {
+    uk: { phonetic: "/t/", audio: "http://evil.example/a.mp3" },
+    us: { phonetic: "/t/", audio: "https://good.example/a.mp3" },
+  },
+  senses: Array.from({ length: MAX_SENSES + 10 }, (_, idx) => ({
+    definition: `def ${idx}`,
+    examples: Array.from({ length: MAX_EXAMPLES_PER_SENSE + 5 }, (__, j) => `ex ${j}`),
+  })),
+});
+assert.equal(taintedCache.pronunciation.uk.audio, null);
+assert.equal(taintedCache.pronunciation.us.audio, "https://good.example/a.mp3");
+assert.equal(taintedCache.senses.length, MAX_SENSES);
+assert.equal(taintedCache.senses[0].examples.length, MAX_EXAMPLES_PER_SENSE);
+
+console.log("All Model.js parsing, cache, security, and sanitization tests passed!");

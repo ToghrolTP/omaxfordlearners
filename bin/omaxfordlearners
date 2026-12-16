@@ -35,11 +35,15 @@ fi
 # Terminal CLI mode
 if [[ "${1:-}" == "--cli" ]]; then
   shift
-  LOOKUP_PY="$SCRIPT_DIR/oxford_lookup.py"
-  if [[ ! -f "$LOOKUP_PY" ]]; then
-    LOOKUP_PY="$HOME/.config/omarchy/plugins/$PLUGIN_ID/oxford_lookup.py"
+  if ! command -v node >/dev/null 2>&1; then
+    echo "Error: Node.js ('node') is required for CLI mode (--cli)." >&2
+    exit 1
   fi
-  exec python3 "$LOOKUP_PY" "$@"
+  LOOKUP_CLI="$SCRIPT_DIR/lookup_cli.mjs"
+  if [[ ! -f "$LOOKUP_CLI" ]]; then
+    LOOKUP_CLI="$HOME/.config/omarchy/plugins/$PLUGIN_ID/lookup_cli.mjs"
+  fi
+  exec node "$LOOKUP_CLI" "$@"
 fi
 
 # Clipboard lookup mode
@@ -80,7 +84,7 @@ if [[ -n "${1:-}" && "${1:-}" != "--overlay" && "${1:-}" != "--bar" ]]; then
       exit 0
     fi
     # Otherwise summon overlay with safely formatted JSON
-    PAYLOAD="$(python3 -c 'import sys, json; print(json.dumps({"word": sys.argv[1]}))' "$WORD" 2>/dev/null || echo "{\"word\":\"$WORD\"}")"
+    PAYLOAD="$(jq -cn --arg word "$WORD" '{word: $word}' 2>/dev/null || printf '{"word":"%s"}' "$WORD")"
     omarchy-shell shell summon "$PLUGIN_ID" "$PAYLOAD" >/dev/null 2>&1 \
       || omarchy-shell shell toggle "$PLUGIN_ID" '{}' >/dev/null 2>&1 || true
     exit 0

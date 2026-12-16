@@ -16,22 +16,227 @@ Item {
   property var recentWords: []
   property int lookupSeq: 0
 
-  readonly property string scriptPath: {
-    var raw = String(Qt.resolvedUrl("oxford_lookup.py") || "")
-    return decodeURIComponent(raw.replace(/^file:\/\//, ""))
+  readonly property int maxMemoryCacheEntries: 200
+  property var memoryCache: ({})
+  property var memoryCacheOrder: []
+
+  property var activeDiskRead: null
+  property var queuedDiskRead: null
+
+  property bool cacheDirReady: false
+  property bool writeInFlight: false
+  property var pendingWrites: []
+
+  property var activeCurlJob: null
+  property var queuedCurlJob: null
+
+  readonly property string cacheDir: {
+    var xdg = Quickshell.env("XDG_CACHE_HOME")
+    var base = (xdg && String(xdg).trim() !== "") ? String(xdg).trim() : (String(Quickshell.env("HOME") || "") + "/.cache")
+    return base + "/omaxfordlearners"
   }
 
   signal lookupFinished(var result)
 
+  function cachePathFor(term) {
+    var normalized = String(term || "").trim().toLowerCase()
+    if (!normalized || !root.cacheDir) return ""
+    return root.cacheDir + "/" + Model.cacheFilename(normalized, Qt.md5(normalized))
+  }
+
+  function getMemoryCache(key) {
+    if (!root.cacheEnabled) return null
+    if (!Object.prototype.hasOwnProperty.call(root.memoryCache, key)) return null
+    var idx = root.memoryCacheOrder.indexOf(key)
+    if (idx !== -1) {
+      var order = root.memoryCacheOrder.slice()
+      order.splice(idx, 1)
+      order.push(key)
+      root.memoryCacheOrder = order
+    }
+    return root.memoryCache[key]
+  }
+
+  function putMemoryCache(key, payload) {
+    if (!root.cacheEnabled || !key || !payload) return
+    var cache = Object.assign({}, root.memoryCache)
+    var order = root.memoryCacheOrder.slice()
+    var existingIdx = order.indexOf(key)
+    if (existingIdx !== -1) {
+      order.splice(existingIdx, 1)
+    }
+    order.push(key)
+    cache[key] = payload
+    while (order.length > root.maxMemoryCacheEntries) {
+      var oldest = order.shift()
+      delete cache[oldest]
+    }
+    root.memoryCache = cache
+    root.memoryCacheOrder = order
+  }
+
   function playAudio(url) {
-    if (!url || String(url).trim() === "") return
+    if (!url) return
+    var cleanUrl = String(url).trim()
+    if (!Model.isSafeAudioUrl(cleanUrl)) return
     audioProcess.running = false
-    audioProcess.command = ["mpv", "--no-video", "--really-quiet", String(url).trim()]
+    audioProcess.command = ["mpv", "--no-video", "--really-quiet", "--", cleanUrl]
     audioProcess.running = true
   }
 
   function clearRecent() {
     root.recentWords = []
+  }
+
+  function finishWithResult(parsed, seq) {
+    if (seq !== root.lookupSeq) return
+    root.loading = false
+    root.currentResult = parsed
+    if (!parsed.found) {
+      root.error = parsed.error || "Word not found"
+    } else {
+      root.error = ""
+      if (root.autoPlayAudio && parsed.pronunciation) {
+        var accent = root.preferredAccent === "us" ? "us" : "uk"
+        var audioUrl = parsed.pronunciation[accent] ? parsed.pronunciation[accent].audio : null
+        if (audioUrl) root.playAudio(audioUrl)
+      }
+    }
+    root.lookupFinished(parsed)
+  }
+
+  function startDiskRead(job) {
+    if (!job || job.seq !== root.lookupSeq) return
+    root.queuedDiskRead = job
+    if (root.activeDiskRead !== null) return
+    Qt.callLater(root.dispatchDiskRead)
+  }
+
+  function dispatchDiskRead() {
+    if (root.activeDiskRead !== null) return
+    var job = root.queuedDiskRead
+    root.queuedDiskRead = null
+    if (!job || job.seq !== root.lookupSeq) return
+    root.activeDiskRead = job
+    if (cacheReadFile.path === job.path) {
+      cacheReadFile.reload()
+    } else {
+      cacheReadFile.path = job.path
+    }
+  }
+
+  function enqueueCacheWrite(path, payload) {
+    if (!root.cacheEnabled || !path || !payload) return
+    var jsonText = JSON.stringify(payload, null, 2) + "\n"
+    var queue = root.pendingWrites.slice()
+    for (var i = 0; i < queue.length; i++) {
+      if (queue[i].path === path) {
+        queue[i] = { path: path, text: jsonText }
+        root.pendingWrites = queue
+        ensureCacheDirAndFlush()
+        return
+      }
+    }
+    queue.push({ path: path, text: jsonText })
+    root.pendingWrites = queue
+    ensureCacheDirAndFlush()
+  }
+
+  function ensureCacheDirAndFlush() {
+    if (!root.cacheDirReady) {
+      if (!mkdirProc.running) {
+        mkdirProc.running = true
+      }
+      return
+    }
+    flushNextWrite()
+  }
+
+  function flushNextWrite() {
+    if (root.writeInFlight || !root.cacheDirReady || root.pendingWrites.length === 0) return
+    var queue = root.pendingWrites.slice()
+    var item = queue.shift()
+    root.pendingWrites = queue
+    root.writeInFlight = true
+    cacheWriteFile.path = item.path
+    cacheWriteFile.setText(item.text)
+  }
+
+  function startNetworkLookup(term, key, cachePath, seq) {
+    if (seq !== root.lookupSeq) return
+    var job = {
+      seq: seq,
+      term: term,
+      key: key,
+      cachePath: cachePath,
+      stdoutDone: false,
+      stderrDone: false,
+      exited: false,
+      exitCode: 0,
+      stdoutText: "",
+      stderrText: ""
+    }
+    if (curlProcess.running || root.activeCurlJob !== null) {
+      root.queuedCurlJob = job
+      if (curlProcess.running) {
+        curlProcess.running = false
+      }
+      return
+    }
+    launchCurlJob(job)
+  }
+
+  function launchCurlJob(job) {
+    if (!job || job.seq !== root.lookupSeq) return
+    root.activeCurlJob = job
+    curlProcess.command = Model.buildCurlArgs(job.term)
+    curlProcess.running = true
+  }
+
+  function maybeCompleteCurl(job) {
+    if (!job || job !== root.activeCurlJob) return
+    if (!job.stdoutDone || !job.stderrDone || !job.exited) return
+
+    root.activeCurlJob = null
+
+    if (root.queuedCurlJob !== null) {
+      var nextJob = root.queuedCurlJob
+      root.queuedCurlJob = null
+      if (nextJob.seq === root.lookupSeq) {
+        Qt.callLater(function() { root.launchCurlJob(nextJob) })
+      }
+      return
+    }
+
+    if (job.seq !== root.lookupSeq) return
+
+    if (job.exitCode !== 0) {
+      root.loading = false
+      root.currentResult = null
+      var errDetail = String(job.stderrText || "").trim()
+      root.error = "Network error: " + (errDetail !== "" ? errDetail : ("curl exited with code " + job.exitCode))
+      return
+    }
+
+    var resp = Model.extractCurlResponse(job.stdoutText)
+    if (resp.httpCode === 404) {
+      var notFoundParsed = Model.parseDictionaryHtml(resp.body, job.term)
+      root.finishWithResult(notFoundParsed, job.seq)
+      return
+    }
+    if (resp.httpCode >= 400 || resp.httpCode === 0) {
+      root.loading = false
+      root.currentResult = null
+      root.error = "HTTP error " + resp.httpCode
+      return
+    }
+
+    var parsed = Model.parseDictionaryHtml(resp.body, job.term)
+    if (parsed.found && root.cacheEnabled) {
+      root.putMemoryCache(job.key, parsed)
+      root.enqueueCacheWrite(job.cachePath, parsed)
+    }
+    root.finishWithResult(parsed, job.seq)
   }
 
   function lookup(term) {
@@ -44,6 +249,7 @@ Item {
     }
 
     lookupSeq++
+    var seq = lookupSeq
     loading = true
     error = ""
     currentResult = null
@@ -56,55 +262,133 @@ Item {
     if (list.length > 8) list.pop()
     root.recentWords = list
 
-    var args = ["python3", root.scriptPath, cleanTerm]
-    if (!root.cacheEnabled) {
-      args.push("--no-cache")
+    var key = cleanTerm.toLowerCase()
+    var cached = getMemoryCache(key)
+    if (cached) {
+      root.queuedDiskRead = null
+      root.queuedCurlJob = null
+      if (curlProcess.running) curlProcess.running = false
+      finishWithResult(cached, seq)
+      return
     }
 
-    lookupProcess.running = false
-    lookupProcess.seq = lookupSeq
-    lookupProcess.command = args
-    lookupProcess.running = true
+    var cachePath = cachePathFor(cleanTerm)
+    if (root.cacheEnabled && cachePath !== "") {
+      root.queuedCurlJob = null
+      if (curlProcess.running) curlProcess.running = false
+      startDiskRead({
+        seq: seq,
+        term: cleanTerm,
+        key: key,
+        path: cachePath
+      })
+      return
+    }
+
+    root.queuedDiskRead = null
+    startNetworkLookup(cleanTerm, key, cachePath, seq)
+  }
+
+  FileView {
+    id: cacheReadFile
+    path: ""
+    preload: true
+    watchChanges: false
+    printErrors: false
+
+    onLoaded: {
+      var job = root.activeDiskRead
+      root.activeDiskRead = null
+      if (!job) return
+
+      if (root.queuedDiskRead !== null) {
+        Qt.callLater(root.dispatchDiskRead)
+        return
+      }
+
+      if (job.seq !== root.lookupSeq) return
+
+      var raw = String(cacheReadFile.text() || "").trim()
+      if (raw !== "") {
+        try {
+          var parsed = JSON.parse(raw)
+          var validated = Model.validateCachedPayload(parsed)
+          if (validated) {
+            root.putMemoryCache(job.key, validated)
+            root.finishWithResult(validated, job.seq)
+            return
+          }
+        } catch (e) {
+          console.warn("[omaxfordlearners] Invalid cached JSON for " + job.term + ": " + e)
+        }
+      }
+      root.startNetworkLookup(job.term, job.key, job.path, job.seq)
+    }
+
+    onLoadFailed: {
+      var job = root.activeDiskRead
+      root.activeDiskRead = null
+      if (!job) return
+
+      if (root.queuedDiskRead !== null) {
+        Qt.callLater(root.dispatchDiskRead)
+        return
+      }
+
+      if (job.seq !== root.lookupSeq) return
+      root.startNetworkLookup(job.term, job.key, job.path, job.seq)
+    }
   }
 
   Process {
-    id: lookupProcess
+    id: mkdirProc
+    running: false
+    command: ["mkdir", "-p", root.cacheDir]
+    onExited: function(exitCode, exitStatus) {
+      if (exitCode === 0) {
+        root.cacheDirReady = true
+        root.flushNextWrite()
+      } else {
+        console.warn("[omaxfordlearners] Failed to create cache directory: " + root.cacheDir)
+        root.pendingWrites = []
+      }
+    }
+  }
+
+  FileView {
+    id: cacheWriteFile
+    path: ""
+    preload: false
+    watchChanges: false
+    atomicWrites: true
+    printErrors: false
+
+    onSaved: {
+      root.writeInFlight = false
+      Qt.callLater(root.flushNextWrite)
+    }
+
+    onSaveFailed: function(error) {
+      console.warn("[omaxfordlearners] Cache write failed for " + cacheWriteFile.path + ": " + error)
+      root.writeInFlight = false
+      Qt.callLater(root.flushNextWrite)
+    }
+  }
+
+  Process {
+    id: curlProcess
     running: false
     command: []
-
-    property int seq: 0
 
     stdout: StdioCollector {
       id: stdoutCollector
       waitForEnd: true
       onStreamFinished: {
-        if (lookupProcess.seq !== root.lookupSeq) return
-        root.loading = false
-        var raw = String(stdoutCollector.text || "").trim()
-        if (!raw) {
-          root.error = "No response from lookup script"
-          root.currentResult = null
-          return
-        }
-        try {
-          var parsed = JSON.parse(raw)
-          root.currentResult = parsed
-          if (!parsed.found) {
-            root.error = parsed.error || "Word not found"
-          } else {
-            root.error = ""
-            if (root.autoPlayAudio && parsed.pronunciation) {
-              var accent = root.preferredAccent === "us" ? "us" : "uk"
-              var audioUrl = parsed.pronunciation[accent] ? parsed.pronunciation[accent].audio : null
-              if (audioUrl) root.playAudio(audioUrl)
-            }
-          }
-          root.lookupFinished(parsed)
-        } catch (e) {
-          console.warn("[omaxfordlearners] JSON parse error: " + e + " text: " + raw)
-          root.error = "Failed to parse dictionary response"
-          root.currentResult = null
-        }
+        var job = root.activeCurlJob
+        if (!job) return
+        job.stdoutText = String(stdoutCollector.text || "")
+        job.stdoutDone = true
+        root.maybeCompleteCurl(job)
       }
     }
 
@@ -112,22 +396,20 @@ Item {
       id: stderrCollector
       waitForEnd: true
       onStreamFinished: {
-        if (lookupProcess.seq !== root.lookupSeq) return
-        var err = String(stderrCollector.text || "").trim()
-        if (err !== "") {
-          console.warn("[omaxfordlearners] Python error: " + err)
-        }
+        var job = root.activeCurlJob
+        if (!job) return
+        job.stderrText = String(stderrCollector.text || "")
+        job.stderrDone = true
+        root.maybeCompleteCurl(job)
       }
     }
 
-    onRunningChanged: if (running) seq = root.lookupSeq
-
     onExited: function(exitCode, exitStatus) {
-      if (seq !== root.lookupSeq) return
-      root.loading = false
-      if (exitCode !== 0 && !root.currentResult) {
-        root.error = "Lookup process exited with error"
-      }
+      var job = root.activeCurlJob
+      if (!job) return
+      job.exitCode = exitCode
+      job.exited = true
+      root.maybeCompleteCurl(job)
     }
   }
 
