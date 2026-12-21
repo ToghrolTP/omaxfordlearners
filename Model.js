@@ -102,6 +102,9 @@ var MAX_HTML_BYTES = 2097152;
 var MAX_SENSES = 100;
 var MAX_EXAMPLES_PER_SENSE = 30;
 var MAX_SUGGESTIONS = 50;
+// Other parts of speech for the same headword (e.g. tail_2 = verb) live on separate pages.
+var MAX_EXTRA_ENTRIES = 5;
+var OXFORD_ENTRY_URL_RE = /^https:\/\/www\.oxfordlearnersdictionaries\.com\/definition\/english\/[A-Za-z0-9_-]+$/;
 
 var NAMED_HTML_ENTITIES = {
   amp: "&",
@@ -314,7 +317,7 @@ function buildLookupUrl(term) {
   return OXFORD_SEARCH_BASE + encodeURIComponent(String(term || "").trim());
 }
 
-function buildCurlArgs(term) {
+function baseCurlArgs() {
   return [
     "curl", "-sS", "-L", "--compressed",
     "--proto", "=https", "--proto-redir", "=https",
@@ -325,9 +328,24 @@ function buildCurlArgs(term) {
     "-A", OXFORD_USER_AGENT,
     "-H", "Accept: text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
     "-H", "Accept-Language: en-US,en;q=0.5",
-    "-w", "\n" + CURL_STATUS_MARKER + "%{http_code}",
-    "--url", buildLookupUrl(term)
+    "-w", "\n" + CURL_STATUS_MARKER + "%{http_code}"
   ];
+}
+
+function buildCurlArgs(term) {
+  return baseCurlArgs().concat(["--url", buildLookupUrl(term)]);
+}
+
+// One curl process fetches every URL in order; -w prints a status marker after each transfer.
+function buildCurlArgsForUrls(urls) {
+  var args = baseCurlArgs();
+  var list = Array.isArray(urls) ? urls : [];
+  for (var i = 0; i < list.length && i < MAX_EXTRA_ENTRIES; i++) {
+    if (OXFORD_ENTRY_URL_RE.test(list[i])) {
+      args.push("--url", list[i]);
+    }
+  }
+  return args;
 }
 
 function extractCurlResponse(rawStdout) {
@@ -348,6 +366,22 @@ function extractCurlResponse(rawStdout) {
     httpCode: httpCode,
     body: body
   };
+}
+
+function extractCurlResponses(rawStdout) {
+  var text = String(rawStdout || "");
+  var markerRegex = /\r?\n__OMARCHY_HTTP_STATUS__:(\d{3})/g;
+  var responses = [];
+  var start = 0;
+  var m;
+  while ((m = markerRegex.exec(text)) !== null) {
+    var body = text.slice(start, m.index);
+    if (body.length > MAX_HTML_BYTES) body = body.slice(0, MAX_HTML_BYTES);
+    var code = parseInt(m[1], 10);
+    responses.push({ httpCode: isNaN(code) ? 0 : code, body: body });
+    start = markerRegex.lastIndex;
+  }
+  return responses;
 }
 
 function cacheFilename(term, md5Hex) {
@@ -482,13 +516,58 @@ function parseDictionaryHtml(htmlContent, term) {
   };
 }
 
-function validateCachedPayload(obj) {
+// Oxford's "Other results" box marks the same headword with another part of
+// speech as class "arl1" (e.g. tail_1 noun -> tail_2 verb).
+function parseRelatedEntryUrls(htmlContent) {
+  var html = String(htmlContent || "");
+  if (html.length > MAX_HTML_BYTES) html = html.slice(0, MAX_HTML_BYTES);
+  var linkRegex = /<a[^>]*href="([^"]+)"[^>]*>\s*<span class=['"]arl1['"]/g;
+  var urls = [];
+  var m;
+  while ((m = linkRegex.exec(html)) !== null) {
+    var url = m[1].split("#")[0];
+    if (!OXFORD_ENTRY_URL_RE.test(url)) continue;
+    if (urls.indexOf(url) !== -1) continue;
+    urls.push(url);
+    if (urls.length >= MAX_EXTRA_ENTRIES) break;
+  }
+  return urls;
+}
+
+function toEntry(parsed) {
+  return {
+    term: parsed.term,
+    pos: parsed.pos,
+    pronunciation: parsed.pronunciation,
+    senses: parsed.senses,
+    word_origin: parsed.word_origin
+  };
+}
+
+// Top-level fields mirror the primary entry so older readers keep working.
+function combineEntries(primary, extras) {
+  var entries = [toEntry(primary)];
+  var list = Array.isArray(extras) ? extras : [];
+  for (var i = 0; i < list.length && entries.length <= MAX_EXTRA_ENTRIES; i++) {
+    var e = list[i];
+    if (!e || e.found !== true || !Array.isArray(e.senses) || e.senses.length === 0) continue;
+    entries.push(toEntry(e));
+  }
+  var result = toEntry(primary);
+  result.found = true;
+  result.entries = entries;
+  return result;
+}
+
+function isLegacyCachePayload(obj) {
+  return !obj || !Array.isArray(obj.entries);
+}
+
+function validateEntry(obj) {
   if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
-  if (obj.found !== true) return null;
-  if (typeof obj.term !== "string" || obj.term.length === 0 || obj.term.length > 120) return null;
-  if (/[<>]/.test(obj.term)) return null;
   if (!Array.isArray(obj.senses)) return null;
 
+  var term = (typeof obj.term === "string" && obj.term.length <= 120 && !/[<>]/.test(obj.term)) ? obj.term : "";
   var pos = (typeof obj.pos === "string" && obj.pos.length > 0) ? obj.pos : "unknown";
 
   var pronIn = (obj.pronunciation && typeof obj.pronunciation === "object") ? obj.pronunciation : {};
@@ -530,8 +609,7 @@ function validateCachedPayload(obj) {
   var origin = (typeof obj.word_origin === "string" && obj.word_origin.length > 0) ? obj.word_origin : null;
 
   return {
-    found: true,
-    term: obj.term,
+    term: term,
     pos: pos,
     pronunciation: {
       uk: {
@@ -546,4 +624,32 @@ function validateCachedPayload(obj) {
     senses: sensesOut,
     word_origin: origin
   };
+}
+
+function validateCachedPayload(obj) {
+  if (!obj || typeof obj !== "object" || Array.isArray(obj)) return null;
+  if (obj.found !== true) return null;
+  if (typeof obj.term !== "string" || obj.term.length === 0 || obj.term.length > 120) return null;
+  if (/[<>]/.test(obj.term)) return null;
+
+  var primary = validateEntry(obj);
+  if (!primary) return null;
+  primary.term = obj.term;
+
+  var entries = [primary];
+  if (Array.isArray(obj.entries)) {
+    // entries[0] duplicates the top-level primary; validate the rest.
+    for (var i = 1; i < obj.entries.length && entries.length <= MAX_EXTRA_ENTRIES; i++) {
+      var e = validateEntry(obj.entries[i]);
+      if (e) {
+        if (!e.term) e.term = obj.term;
+        entries.push(e);
+      }
+    }
+  }
+
+  var result = toEntry(primary);
+  result.found = true;
+  result.entries = entries;
+  return result;
 }

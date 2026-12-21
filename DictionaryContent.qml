@@ -17,6 +17,18 @@ Column {
   property real maxFlickHeight: Style.space(460)
   property bool showWelcome: false
 
+  // Each part of speech (noun, verb, ...) is its own entry; the POS tabs pick one.
+  property int selectedEntry: 0
+  readonly property var entries: (service && service.currentResult && service.currentResult.found)
+    ? ((service.currentResult.entries && service.currentResult.entries.length > 0) ? service.currentResult.entries : [service.currentResult])
+    : []
+  readonly property var entry: entries.length > 0 ? entries[Math.min(selectedEntry, entries.length - 1)] : null
+
+  Connections {
+    target: root.service
+    function onCurrentResultChanged() { root.selectedEntry = 0 }
+  }
+
   readonly property bool hasContent: Boolean(
     (service && service.loading) ||
     (service && service.currentResult) ||
@@ -306,25 +318,42 @@ Column {
             anchors.verticalCenter: parent.verticalCenter
           }
 
-          Rectangle {
-            visible: Boolean(service && service.currentResult && service.currentResult.pos && service.currentResult.pos !== "unknown")
-            height: Style.space(22)
-            width: posText.implicitWidth + Style.space(16)
-            radius: Style.cornerRadius
-            color: Qt.rgba(root.accentColor.r, root.accentColor.g, root.accentColor.b, 0.15)
-            border.width: 1
-            border.color: Qt.rgba(root.accentColor.r, root.accentColor.g, root.accentColor.b, 0.3)
-            anchors.verticalCenter: parent.verticalCenter
+          Repeater {
+            model: root.entries
 
-            Text {
-              id: posText
-              textFormat: Text.PlainText
-              anchors.centerIn: parent
-              text: Model.formatPos(service.currentResult ? service.currentResult.pos : "")
-              color: root.accentColor
-              font.family: root.fontFamily
-              font.pixelSize: Style.font.caption
-              font.bold: true
+            Rectangle {
+              id: posTab
+              readonly property bool selected: index === Math.min(root.selectedEntry, root.entries.length - 1)
+              readonly property bool clickable: root.entries.length > 1
+              visible: Boolean(modelData && modelData.pos && modelData.pos !== "unknown")
+              height: Style.space(22)
+              width: posTabText.implicitWidth + Style.space(16)
+              radius: Style.cornerRadius
+              color: Qt.rgba(root.accentColor.r, root.accentColor.g, root.accentColor.b,
+                             selected ? 0.15 : (posTabMouse.containsMouse ? 0.08 : 0))
+              border.width: 1
+              border.color: Qt.rgba(root.accentColor.r, root.accentColor.g, root.accentColor.b, selected ? 0.3 : 0.15)
+              anchors.verticalCenter: parent.verticalCenter
+
+              Text {
+                id: posTabText
+                textFormat: Text.PlainText
+                anchors.centerIn: parent
+                text: Model.formatPos(modelData ? modelData.pos : "")
+                color: posTab.selected ? root.accentColor : Qt.darker(root.foreground, 1.3)
+                font.family: root.fontFamily
+                font.pixelSize: Style.font.caption
+                font.bold: posTab.selected
+              }
+
+              MouseArea {
+                id: posTabMouse
+                anchors.fill: parent
+                enabled: posTab.clickable
+                hoverEnabled: posTab.clickable
+                cursorShape: posTab.clickable ? Qt.PointingHandCursor : Qt.ArrowCursor
+                onClicked: root.selectedEntry = index
+              }
             }
           }
         }
@@ -332,12 +361,12 @@ Column {
         // Pronunciation Audio & Phonetics
         Row {
           spacing: Style.space(18)
-          visible: Boolean(service && service.currentResult && service.currentResult.pronunciation)
+          visible: Boolean(root.entry && root.entry.pronunciation)
 
           // UK Pronunciation
           Row {
             spacing: Style.space(8)
-            visible: Boolean(service && service.currentResult && service.currentResult.pronunciation && service.currentResult.pronunciation.uk && (service.currentResult.pronunciation.uk.phonetic || service.currentResult.pronunciation.uk.audio))
+            visible: Boolean(root.entry && root.entry.pronunciation && root.entry.pronunciation.uk && (root.entry.pronunciation.uk.phonetic || root.entry.pronunciation.uk.audio))
 
             Button {
               iconText: Model.GLYPH_AUDIO
@@ -346,17 +375,17 @@ Column {
               horizontalPadding: Style.space(8)
               verticalPadding: Style.space(4)
               bordered: true
-              enabled: Boolean(service && service.currentResult && service.currentResult.pronunciation && service.currentResult.pronunciation.uk && service.currentResult.pronunciation.uk.audio)
+              enabled: Boolean(root.entry && root.entry.pronunciation && root.entry.pronunciation.uk && root.entry.pronunciation.uk.audio)
               onClicked: {
-                if (service && service.currentResult && service.currentResult.pronunciation && service.currentResult.pronunciation.uk && service.currentResult.pronunciation.uk.audio) {
-                  service.playAudio(service.currentResult.pronunciation.uk.audio)
+                if (root.entry && root.entry.pronunciation && root.entry.pronunciation.uk && root.entry.pronunciation.uk.audio) {
+                  service.playAudio(root.entry.pronunciation.uk.audio)
                 }
               }
             }
 
             Text {
               textFormat: Text.PlainText
-              text: (service && service.currentResult && service.currentResult.pronunciation && service.currentResult.pronunciation.uk && service.currentResult.pronunciation.uk.phonetic) || ""
+              text: (root.entry && root.entry.pronunciation && root.entry.pronunciation.uk && root.entry.pronunciation.uk.phonetic) || ""
               color: Qt.darker(root.foreground, 1.25)
               font.family: root.fontFamily
               font.pixelSize: Style.font.body
@@ -367,7 +396,7 @@ Column {
           // US Pronunciation
           Row {
             spacing: Style.space(8)
-            visible: Boolean(service && service.currentResult && service.currentResult.pronunciation && service.currentResult.pronunciation.us && (service.currentResult.pronunciation.us.phonetic || service.currentResult.pronunciation.us.audio))
+            visible: Boolean(root.entry && root.entry.pronunciation && root.entry.pronunciation.us && (root.entry.pronunciation.us.phonetic || root.entry.pronunciation.us.audio))
 
             Button {
               iconText: Model.GLYPH_AUDIO
@@ -376,17 +405,17 @@ Column {
               horizontalPadding: Style.space(8)
               verticalPadding: Style.space(4)
               bordered: true
-              enabled: Boolean(service && service.currentResult && service.currentResult.pronunciation && service.currentResult.pronunciation.us && service.currentResult.pronunciation.us.audio)
+              enabled: Boolean(root.entry && root.entry.pronunciation && root.entry.pronunciation.us && root.entry.pronunciation.us.audio)
               onClicked: {
-                if (service && service.currentResult && service.currentResult.pronunciation && service.currentResult.pronunciation.us && service.currentResult.pronunciation.us.audio) {
-                  service.playAudio(service.currentResult.pronunciation.us.audio)
+                if (root.entry && root.entry.pronunciation && root.entry.pronunciation.us && root.entry.pronunciation.us.audio) {
+                  service.playAudio(root.entry.pronunciation.us.audio)
                 }
               }
             }
 
             Text {
               textFormat: Text.PlainText
-              text: (service && service.currentResult && service.currentResult.pronunciation && service.currentResult.pronunciation.us && service.currentResult.pronunciation.us.phonetic) || ""
+              text: (root.entry && root.entry.pronunciation && root.entry.pronunciation.us && root.entry.pronunciation.us.phonetic) || ""
               color: Qt.darker(root.foreground, 1.25)
               font.family: root.fontFamily
               font.pixelSize: Style.font.body
@@ -405,7 +434,7 @@ Column {
           spacing: Style.space(16)
 
           Repeater {
-            model: (service && service.currentResult && service.currentResult.senses) ? service.currentResult.senses : []
+            model: (root.entry && root.entry.senses) ? root.entry.senses : []
 
             Column {
               width: parent.width
@@ -509,7 +538,7 @@ Column {
         Column {
           width: parent.width
           spacing: Style.space(8)
-          visible: Boolean(service && service.currentResult && service.currentResult.word_origin)
+          visible: Boolean(root.entry && root.entry.word_origin)
 
           PanelSeparator {
             width: parent.width
@@ -549,7 +578,7 @@ Column {
               textFormat: Text.PlainText
               anchors.fill: parent
               anchors.margins: Style.space(10)
-              text: (service && service.currentResult && service.currentResult.word_origin) || ""
+              text: (root.entry && root.entry.word_origin) || ""
               color: Qt.darker(root.foreground, 1.2)
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
