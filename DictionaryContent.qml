@@ -283,6 +283,9 @@ Column {
     boundsBehavior: Flickable.StopAtBounds
     flickableDirection: Flickable.VerticalFlick
     interactive: contentHeight > height
+    // Mouse drags select text instead of scrolling; the wheel, touchpad and
+    // scrollbar still scroll.
+    acceptedButtons: Qt.NoButton
     ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
 
     Column {
@@ -559,16 +562,15 @@ Column {
                   }
                 }
 
-                Text {
-                  textFormat: Text.PlainText
+                SelectableText {
                   Layout.fillWidth: true
                   Layout.alignment: Qt.AlignTop
                   text: modelData.definition || ""
                   color: root.foreground
+                  accentColor: root.accentColor
                   font.family: root.fontFamily
                   font.pixelSize: Style.font.body
-                  lineHeight: 1.25
-                  wrapMode: Text.Wrap
+                  onEscapePressed: root.closeRequested()
                 }
               }
 
@@ -611,16 +613,15 @@ Column {
                       color: Qt.rgba(root.accentColor.r, root.accentColor.g, root.accentColor.b, 0.5)
                     }
 
-                    Text {
-                      textFormat: Text.PlainText
+                    SelectableText {
                       Layout.fillWidth: true
                       text: "“" + modelData + "”"
                       color: Qt.darker(root.foreground, 1.25)
+                      accentColor: root.accentColor
                       font.family: root.fontFamily
                       font.pixelSize: Style.font.caption
                       font.italic: true
-                      lineHeight: 1.2
-                      wrapMode: Text.Wrap
+                      onEscapePressed: root.closeRequested()
                     }
                   }
                 }
@@ -668,17 +669,18 @@ Column {
             color: Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.05)
             borderSpec: Border.controlSpec("normal", root.foreground, root.accentColor)
 
-            Text {
+            SelectableText {
               id: originText
-              textFormat: Text.PlainText
-              anchors.fill: parent
+              anchors.left: parent.left
+              anchors.right: parent.right
+              anchors.top: parent.top
               anchors.margins: Style.space(10)
               text: (root.entry && root.entry.word_origin) || ""
               color: Qt.darker(root.foreground, 1.2)
+              accentColor: root.accentColor
               font.family: root.fontFamily
               font.pixelSize: Style.font.caption
-              lineHeight: 1.25
-              wrapMode: Text.Wrap
+              onEscapePressed: root.closeRequested()
             }
           }
         }
