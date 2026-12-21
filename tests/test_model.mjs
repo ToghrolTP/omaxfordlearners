@@ -29,6 +29,16 @@ const {
   cacheFilename,
   parseDictionaryHtml,
   validateCachedPayload,
+  isLegacyCachePayload,
+  parseRelatedEntryUrls,
+  buildCurlArgsForUrls,
+  extractCurlResponses,
+  combineEntries,
+  MAX_EXTRA_ENTRIES,
+  buildAutocompleteUrl,
+  buildAutocompleteCurlArgs,
+  parseAutocompleteJson,
+  MAX_AUTOCOMPLETE_RESULTS,
   CURL_STATUS_MARKER,
   MAX_HTML_BYTES,
   MAX_SENSES,
@@ -265,5 +275,100 @@ assert.equal(taintedCache.pronunciation.uk.audio, null);
 assert.equal(taintedCache.pronunciation.us.audio, "https://good.example/a.mp3");
 assert.equal(taintedCache.senses.length, MAX_SENSES);
 assert.equal(taintedCache.senses[0].examples.length, MAX_EXAMPLES_PER_SENSE);
+
+// parseRelatedEntryUrls: only same-headword entries (arl1), safe Oxford URLs, deduped
+const relatedHtml = `
+<div id="relatedentries"><ul>
+<li><a href="https://www.oxfordlearnersdictionaries.com/definition/english/tail_2" title="tail verb definition"><span class='arl1'>tail <pos-g hclass="pos" htag="span"><pos>verb</pos></pos-g></span></a></li>
+<li><a href="https://www.oxfordlearnersdictionaries.com/definition/english/tail_2#top_idmg_16"><span class='arl1'>tail <pos>verb</pos></span></a></li>
+<li><a href="https://www.oxfordlearnersdictionaries.com/definition/english/tail-end"><span class='arl2'>tail end <pos>noun</pos></span></a></li>
+<li><a href="https://www.oxfordlearnersdictionaries.com/definition/english/ladder_1"><span class='arl3'>tail</span></a></li>
+<li><a href="https://evil.example/definition/english/tail_3"><span class='arl1'>tail <pos>noun</pos></span></a></li>
+<li><a href="https://www.oxfordlearnersdictionaries.com/definition/english/tail_4?x=&quot;"><span class='arl1'>tail</span></a></li>
+</ul></div>`;
+assert.deepEqual([...parseRelatedEntryUrls(relatedHtml)], [
+  "https://www.oxfordlearnersdictionaries.com/definition/english/tail_2",
+]);
+assert.deepEqual([...parseRelatedEntryUrls("<html></html>")], []);
+
+const manyRelated = Array.from({ length: MAX_EXTRA_ENTRIES + 3 }, (_, i) =>
+  `<li><a href="https://www.oxfordlearnersdictionaries.com/definition/english/run_${i + 2}"><span class='arl1'>run</span></a></li>`
+).join("");
+assert.equal(parseRelatedEntryUrls(`<div id="relatedentries">${manyRelated}</div>`).length, MAX_EXTRA_ENTRIES);
+
+// buildCurlArgsForUrls: one --url per entry, https only, status marker after each transfer
+const multiArgs = buildCurlArgsForUrls([
+  "https://www.oxfordlearnersdictionaries.com/definition/english/fast_2",
+  "https://www.oxfordlearnersdictionaries.com/definition/english/fast_3",
+]);
+assert.equal(multiArgs[0], "curl");
+assert.equal(multiArgs.filter((a) => a === "--url").length, 2);
+assert.ok(multiArgs.includes("=https"));
+assert.ok(multiArgs.includes("https://www.oxfordlearnersdictionaries.com/definition/english/fast_3"));
+
+// extractCurlResponses: splits concatenated bodies on per-transfer markers
+const multiOut = `<html>A</html>\n${CURL_STATUS_MARKER}200<html>B</html>\n${CURL_STATUS_MARKER}404`;
+const multiResp = extractCurlResponses(multiOut);
+assert.equal(multiResp.length, 2);
+assert.equal(multiResp[0].httpCode, 200);
+assert.equal(multiResp[0].body, "<html>A</html>");
+assert.equal(multiResp[1].httpCode, 404);
+assert.equal(multiResp[1].body, "<html>B</html>");
+assert.deepEqual([...extractCurlResponses("")], []);
+
+// combineEntries: primary first, extras appended, top-level mirrors primary
+const verbEntry = {
+  found: true, term: "serendipity", pos: "verb",
+  pronunciation: { uk: { phonetic: "/v/", audio: null }, us: { phonetic: null, audio: null } },
+  senses: [{ definition: "to do it", examples: [] }],
+  word_origin: null,
+};
+const combined = combineEntries(parsedFound, [verbEntry, { found: false }, { ...verbEntry, senses: [] }]);
+assert.equal(combined.found, true);
+assert.equal(combined.pos, "noun");
+assert.equal(combined.entries.length, 2);
+assert.equal(combined.entries[0].pos, "noun");
+assert.equal(combined.entries[1].pos, "verb");
+assert.equal(combined.entries[1].senses[0].definition, "to do it");
+assert.equal(combineEntries(parsedFound, []).entries.length, 1);
+
+// validateCachedPayload keeps and sanitizes entries
+const cachedMulti = validateCachedPayload(JSON.parse(JSON.stringify({
+  ...combined,
+  entries: [...combined.entries, { pos: "adj", pronunciation: { uk: { audio: "http://evil/x.mp3" } }, senses: [{ definition: "d" }] }, "junk"],
+})));
+assert.equal(cachedMulti.entries.length, 3);
+assert.equal(cachedMulti.entries[2].pronunciation.uk.audio, null);
+assert.equal(cachedMulti.entries[0].pos, "noun");
+
+// legacy single-entry cache files are valid but flagged for refresh
+assert.equal(isLegacyCachePayload({ found: true, term: "x", senses: [] }), true);
+assert.equal(isLegacyCachePayload(combined), false);
+assert.equal(validateCachedPayload({ found: true, term: "x", pos: "noun", senses: [] }).entries.length, 1);
+
+// Autocomplete: URL, curl args, JSON parsing and sanitizing
+assert.equal(
+  buildAutocompleteUrl(" tai "),
+  "https://www.oxfordlearnersdictionaries.com/autocomplete/english/?q=tai&contentType=application%2Fjson%3B%20charset%3Dutf-8"
+);
+assert.ok(buildAutocompleteUrl("a&b=c").includes("q=a%26b%3Dc&"));
+const acArgs = buildAutocompleteCurlArgs("tai");
+assert.equal(acArgs[0], "curl");
+assert.ok(acArgs.includes("=https"));
+assert.equal(acArgs[acArgs.length - 1], buildAutocompleteUrl("tai"));
+assert.ok(!acArgs.includes("-L"), "autocomplete should not follow redirects");
+
+const acJson = JSON.stringify({ results: [
+  { searchtext: "taiga" }, { searchtext: "tail" }, { searchtext: "tail" },
+  { searchtext: "tail end" }, { searchtext: "<img src=x>" }, { searchtext: 42 },
+  { nope: "x" }, "junk", { searchtext: "x".repeat(65) }, { searchtext: "caf&eacute;" },
+] });
+assert.deepEqual([...parseAutocompleteJson(acJson)], ["taiga", "tail", "tail end", "café"]);
+assert.deepEqual([...parseAutocompleteJson("not json")], []);
+assert.deepEqual([...parseAutocompleteJson("")], []);
+assert.deepEqual([...parseAutocompleteJson('{"results":"bad"}')], []);
+assert.deepEqual([...parseAutocompleteJson("[1,2]")], []);
+const acMany = JSON.stringify({ results: Array.from({ length: 30 }, (_, i) => ({ searchtext: `word${i}` })) });
+assert.equal(parseAutocompleteJson(acMany).length, MAX_AUTOCOMPLETE_RESULTS);
 
 console.log("All Model.js parsing, cache, security, and sanitization tests passed!");

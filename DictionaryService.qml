@@ -30,6 +30,14 @@ Item {
   property var activeCurlJob: null
   property var queuedCurlJob: null
 
+  // Suggestions while typing (Oxford autocomplete)
+  property var suggestions: []
+  property string pendingPrefix: ""
+  property var suggestRun: null
+  readonly property int maxSuggestionCacheEntries: 100
+  property var suggestionCache: ({})
+  property var suggestionCacheOrder: []
+
   readonly property string cacheDir: {
     var xdg = Quickshell.env("XDG_CACHE_HOME")
     var base = (xdg && String(xdg).trim() !== "") ? String(xdg).trim() : (String(Quickshell.env("HOME") || "") + "/.cache")
@@ -82,6 +90,54 @@ Item {
     audioProcess.running = false
     audioProcess.command = ["mpv", "--no-video", "--really-quiet", "--", cleanUrl]
     audioProcess.running = true
+  }
+
+  function normalizePrefix(text) {
+    return Model.cleanWord(text).toLowerCase()
+  }
+
+  function requestSuggestions(text) {
+    var prefix = root.normalizePrefix(text)
+    root.pendingPrefix = prefix
+    if (prefix.length < Model.MIN_AUTOCOMPLETE_CHARS) {
+      suggestTimer.stop()
+      root.suggestions = []
+      return
+    }
+    if (Object.prototype.hasOwnProperty.call(root.suggestionCache, prefix)) {
+      suggestTimer.stop()
+      root.suggestions = root.suggestionCache[prefix]
+      return
+    }
+    suggestTimer.restart()
+  }
+
+  function clearSuggestions() {
+    suggestTimer.stop()
+    root.pendingPrefix = ""
+    root.suggestions = []
+  }
+
+  function cacheSuggestions(prefix, list) {
+    var cache = Object.assign({}, root.suggestionCache)
+    var order = root.suggestionCacheOrder.filter(function(p) { return p !== prefix })
+    order.push(prefix)
+    cache[prefix] = list
+    while (order.length > root.maxSuggestionCacheEntries) {
+      delete cache[order.shift()]
+    }
+    root.suggestionCache = cache
+    root.suggestionCacheOrder = order
+  }
+
+  function startSuggestionFetch() {
+    var prefix = root.pendingPrefix
+    if (prefix.length < Model.MIN_AUTOCOMPLETE_CHARS) return
+    // One request at a time; when it ends, onExited fetches the newest prefix.
+    if (suggestProcess.running) return
+    root.suggestRun = { prefix: prefix, text: "", streamDone: false, exited: false, exitCode: 0 }
+    suggestProcess.command = Model.buildAutocompleteCurlArgs(prefix)
+    suggestProcess.running = true
   }
 
   function clearRecent() {
@@ -189,7 +245,7 @@ Item {
   function launchCurlJob(job) {
     if (!job || job.seq !== root.lookupSeq) return
     root.activeCurlJob = job
-    curlProcess.command = Model.buildCurlArgs(job.term)
+    curlProcess.command = job.relatedUrls ? Model.buildCurlArgsForUrls(job.relatedUrls) : Model.buildCurlArgs(job.term)
     curlProcess.running = true
   }
 
@@ -209,6 +265,11 @@ Item {
     }
 
     if (job.seq !== root.lookupSeq) return
+
+    if (job.relatedUrls) {
+      root.completeRelatedFetch(job)
+      return
+    }
 
     if (job.exitCode !== 0) {
       root.loading = false
@@ -232,11 +293,62 @@ Item {
     }
 
     var parsed = Model.parseDictionaryHtml(resp.body, job.term)
-    if (parsed.found && root.cacheEnabled) {
-      root.putMemoryCache(job.key, parsed)
-      root.enqueueCacheWrite(job.cachePath, parsed)
+    if (!parsed.found) {
+      root.finishWithResult(parsed, job.seq)
+      return
     }
-    root.finishWithResult(parsed, job.seq)
+
+    // Other parts of speech (e.g. "tail" verb) are separate Oxford pages.
+    var relatedUrls = Model.parseRelatedEntryUrls(resp.body)
+    if (relatedUrls.length > 0) {
+      root.startRelatedFetch(job, parsed, relatedUrls)
+      return
+    }
+    root.storeAndFinish(job, Model.combineEntries(parsed, []))
+  }
+
+  function storeAndFinish(job, result) {
+    if (root.cacheEnabled) {
+      root.putMemoryCache(job.key, result)
+      root.enqueueCacheWrite(job.cachePath, result)
+    }
+    root.finishWithResult(result, job.seq)
+  }
+
+  function startRelatedFetch(job, primary, urls) {
+    var relatedJob = {
+      seq: job.seq,
+      term: job.term,
+      key: job.key,
+      cachePath: job.cachePath,
+      primary: primary,
+      relatedUrls: urls,
+      stdoutDone: false,
+      stderrDone: false,
+      exited: false,
+      exitCode: 0,
+      stdoutText: "",
+      stderrText: ""
+    }
+    // The process has just exited; relaunch on the next tick.
+    Qt.callLater(function() { root.launchCurlJob(relatedJob) })
+  }
+
+  function completeRelatedFetch(job) {
+    if (job.exitCode !== 0) {
+      // Show the main entry anyway, but do not cache an incomplete result.
+      console.warn("[omaxfordlearners] Failed to fetch other parts of speech for " + job.term + ": " + String(job.stderrText || "").trim())
+      root.finishWithResult(Model.combineEntries(job.primary, []), job.seq)
+      return
+    }
+    var extras = []
+    var responses = Model.extractCurlResponses(job.stdoutText)
+    for (var i = 0; i < responses.length; i++) {
+      if (responses[i].httpCode === 200) {
+        extras.push(Model.parseDictionaryHtml(responses[i].body, ""))
+      }
+    }
+    root.storeAndFinish(job, Model.combineEntries(job.primary, extras))
   }
 
   function lookup(term) {
@@ -312,7 +424,8 @@ Item {
       if (raw !== "") {
         try {
           var parsed = JSON.parse(raw)
-          var validated = Model.validateCachedPayload(parsed)
+          // Legacy cache files lack other parts of speech: refetch them.
+          var validated = Model.isLegacyCachePayload(parsed) ? null : Model.validateCachedPayload(parsed)
           if (validated) {
             root.putMemoryCache(job.key, validated)
             root.finishWithResult(validated, job.seq)
@@ -410,6 +523,57 @@ Item {
       job.exitCode = exitCode
       job.exited = true
       root.maybeCompleteCurl(job)
+    }
+  }
+
+  function finishSuggestionFetch(run) {
+    if (!run || run !== root.suggestRun || !run.streamDone || !run.exited) return
+    root.suggestRun = null
+    if (run.exitCode === 0) {
+      var list = Model.parseAutocompleteJson(run.text)
+      root.cacheSuggestions(run.prefix, list)
+      if (run.prefix === root.pendingPrefix) {
+        root.suggestions = list
+      }
+    }
+    // The user kept typing while this ran: fetch the newest prefix.
+    var pending = root.pendingPrefix
+    if (pending !== run.prefix && pending.length >= Model.MIN_AUTOCOMPLETE_CHARS &&
+        !Object.prototype.hasOwnProperty.call(root.suggestionCache, pending)) {
+      Qt.callLater(root.startSuggestionFetch)
+    }
+  }
+
+  Timer {
+    id: suggestTimer
+    interval: 200
+    repeat: false
+    onTriggered: root.startSuggestionFetch()
+  }
+
+  Process {
+    id: suggestProcess
+    running: false
+    command: []
+
+    stdout: StdioCollector {
+      id: suggestCollector
+      waitForEnd: true
+      onStreamFinished: {
+        var run = root.suggestRun
+        if (!run) return
+        run.text = String(suggestCollector.text || "")
+        run.streamDone = true
+        root.finishSuggestionFetch(run)
+      }
+    }
+
+    onExited: function(exitCode, exitStatus) {
+      var run = root.suggestRun
+      if (!run) return
+      run.exitCode = exitCode
+      run.exited = true
+      root.finishSuggestionFetch(run)
     }
   }
 
