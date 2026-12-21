@@ -35,6 +35,10 @@ const {
   extractCurlResponses,
   combineEntries,
   MAX_EXTRA_ENTRIES,
+  buildAutocompleteUrl,
+  buildAutocompleteCurlArgs,
+  parseAutocompleteJson,
+  MAX_AUTOCOMPLETE_RESULTS,
   CURL_STATUS_MARKER,
   MAX_HTML_BYTES,
   MAX_SENSES,
@@ -341,5 +345,30 @@ assert.equal(cachedMulti.entries[0].pos, "noun");
 assert.equal(isLegacyCachePayload({ found: true, term: "x", senses: [] }), true);
 assert.equal(isLegacyCachePayload(combined), false);
 assert.equal(validateCachedPayload({ found: true, term: "x", pos: "noun", senses: [] }).entries.length, 1);
+
+// Autocomplete: URL, curl args, JSON parsing and sanitizing
+assert.equal(
+  buildAutocompleteUrl(" tai "),
+  "https://www.oxfordlearnersdictionaries.com/autocomplete/english/?q=tai&contentType=application%2Fjson%3B%20charset%3Dutf-8"
+);
+assert.ok(buildAutocompleteUrl("a&b=c").includes("q=a%26b%3Dc&"));
+const acArgs = buildAutocompleteCurlArgs("tai");
+assert.equal(acArgs[0], "curl");
+assert.ok(acArgs.includes("=https"));
+assert.equal(acArgs[acArgs.length - 1], buildAutocompleteUrl("tai"));
+assert.ok(!acArgs.includes("-L"), "autocomplete should not follow redirects");
+
+const acJson = JSON.stringify({ results: [
+  { searchtext: "taiga" }, { searchtext: "tail" }, { searchtext: "tail" },
+  { searchtext: "tail end" }, { searchtext: "<img src=x>" }, { searchtext: 42 },
+  { nope: "x" }, "junk", { searchtext: "x".repeat(65) }, { searchtext: "caf&eacute;" },
+] });
+assert.deepEqual([...parseAutocompleteJson(acJson)], ["taiga", "tail", "tail end", "café"]);
+assert.deepEqual([...parseAutocompleteJson("not json")], []);
+assert.deepEqual([...parseAutocompleteJson("")], []);
+assert.deepEqual([...parseAutocompleteJson('{"results":"bad"}')], []);
+assert.deepEqual([...parseAutocompleteJson("[1,2]")], []);
+const acMany = JSON.stringify({ results: Array.from({ length: 30 }, (_, i) => ({ searchtext: `word${i}` })) });
+assert.equal(parseAutocompleteJson(acMany).length, MAX_AUTOCOMPLETE_RESULTS);
 
 console.log("All Model.js parsing, cache, security, and sanitization tests passed!");

@@ -27,6 +27,41 @@ Column {
   Connections {
     target: root.service
     function onCurrentResultChanged() { root.selectedEntry = 0 }
+    function onSuggestionsChanged() { root.highlightedSuggestion = -1 }
+  }
+
+  // Suggestions while typing: open on user edits, closed by a search, Esc, or clear.
+  property bool suggestionsOpen: false
+  property int highlightedSuggestion: -1
+  readonly property var suggestionList: (service && service.suggestions) ? service.suggestions : []
+  readonly property bool showSuggestions: suggestionsOpen && searchInput.activeFocus && suggestionList.length > 0
+
+  function closeSuggestions() {
+    root.suggestionsOpen = false
+    root.highlightedSuggestion = -1
+    if (service) service.clearSuggestions()
+  }
+
+  function moveHighlight(step) {
+    var n = root.suggestionList.length
+    if (n === 0) return
+    var next = root.highlightedSuggestion + step
+    if (next < -1) next = n - 1
+    if (next >= n) next = -1
+    root.highlightedSuggestion = next
+  }
+
+  function submitSearch(event) {
+    if (root.showSuggestions && root.highlightedSuggestion >= 0) {
+      root.searchWord(root.suggestionList[root.highlightedSuggestion])
+    } else if (searchInput.text.trim() !== "") {
+      root.searchWord(searchInput.text.trim())
+    } else if (service) {
+      root.closeSuggestions()
+      service.currentResult = null
+      service.error = ""
+    }
+    if (event) event.accepted = true
   }
 
   readonly property bool hasContent: Boolean(
@@ -48,6 +83,7 @@ Column {
       }
       return
     }
+    root.closeSuggestions()
     searchInput.text = clean
     if (service) service.lookup(clean)
   }
@@ -74,38 +110,32 @@ Column {
       horizontalPadding: Style.space(12)
       verticalPadding: Style.space(8)
 
-      onAccepted: {
-        if (text.trim() !== "") {
-          root.searchWord(text.trim())
-        } else if (service) {
-          service.currentResult = null
-          service.error = ""
-        }
+      onAccepted: root.submitSearch(null)
+
+      // textEdited fires only for user typing, not when searchWord() sets the text.
+      onTextEdited: {
+        root.suggestionsOpen = true
+        root.highlightedSuggestion = -1
+        if (service) service.requestSuggestions(text)
       }
 
-      Keys.onReturnPressed: function(event) {
-        if (text.trim() !== "") {
-          root.searchWord(text.trim())
-          event.accepted = true
-        } else if (service) {
-          service.currentResult = null
-          service.error = ""
-          event.accepted = true
-        }
+      Keys.onReturnPressed: function(event) { root.submitSearch(event) }
+      Keys.onEnterPressed: function(event) { root.submitSearch(event) }
+
+      Keys.onDownPressed: function(event) {
+        if (root.showSuggestions) { root.moveHighlight(1); event.accepted = true }
+      }
+      Keys.onUpPressed: function(event) {
+        if (root.showSuggestions) { root.moveHighlight(-1); event.accepted = true }
       }
 
-      Keys.onEnterPressed: function(event) {
-        if (text.trim() !== "") {
-          root.searchWord(text.trim())
-          event.accepted = true
-        } else if (service) {
-          service.currentResult = null
-          service.error = ""
-          event.accepted = true
+      Keys.onEscapePressed: {
+        if (root.showSuggestions) {
+          root.closeSuggestions()
+        } else {
+          root.closeRequested()
         }
       }
-
-      Keys.onEscapePressed: root.closeRequested()
     }
 
     Button {
@@ -116,6 +146,7 @@ Column {
       horizontalPadding: Style.space(8)
       verticalPadding: Style.space(8)
       onClicked: {
+        root.closeSuggestions()
         searchInput.text = ""
         if (service) {
           service.currentResult = null
@@ -141,11 +172,57 @@ Column {
     }
   }
 
+  // ------------------------------------------------------------- Suggestions While Typing
+  Column {
+    id: suggestionsColumn
+    width: parent.width
+    spacing: Style.space(2)
+    visible: root.showSuggestions
+
+    Repeater {
+      model: root.suggestionList
+
+      Rectangle {
+        id: suggestionRow
+        readonly property bool highlighted: index === root.highlightedSuggestion
+        width: parent.width
+        height: suggestionText.implicitHeight + Style.space(12)
+        radius: Style.cornerRadius
+        color: highlighted
+          ? Qt.rgba(root.accentColor.r, root.accentColor.g, root.accentColor.b, 0.15)
+          : (suggestionMouse.containsMouse ? Qt.rgba(root.foreground.r, root.foreground.g, root.foreground.b, 0.06) : "transparent")
+
+        Text {
+          id: suggestionText
+          textFormat: Text.PlainText
+          anchors.verticalCenter: parent.verticalCenter
+          anchors.left: parent.left
+          anchors.right: parent.right
+          anchors.leftMargin: Style.space(12)
+          anchors.rightMargin: Style.space(12)
+          text: modelData
+          elide: Text.ElideRight
+          color: suggestionRow.highlighted ? root.accentColor : root.foreground
+          font.family: root.fontFamily
+          font.pixelSize: Style.font.body
+        }
+
+        MouseArea {
+          id: suggestionMouse
+          anchors.fill: parent
+          hoverEnabled: true
+          cursorShape: Qt.PointingHandCursor
+          onClicked: root.searchWord(modelData)
+        }
+      }
+    }
+  }
+
   // ------------------------------------------------------------- Recent Searches
   Flow {
     width: parent.width
     spacing: Style.space(6)
-    visible: Boolean(service && service.recentWords && service.recentWords.length > 0 && (!service.currentResult || !service.currentResult.found))
+    visible: !root.showSuggestions && Boolean(service && service.recentWords && service.recentWords.length > 0 && (!service.currentResult || !service.currentResult.found))
 
     Row {
       spacing: Style.space(4)
@@ -191,14 +268,14 @@ Column {
 
   PanelSeparator {
     width: parent.width
-    visible: root.hasContent
+    visible: root.hasContent && !root.showSuggestions
   }
 
   // ------------------------------------------------------------- Scrollable Results
   Flickable {
     id: resultsFlick
     width: parent.width
-    visible: root.hasContent
+    visible: root.hasContent && !root.showSuggestions
     height: visible ? Math.min(root.maxFlickHeight, contentHeight) : 0
     contentWidth: width
     contentHeight: resultsColumn.implicitHeight

@@ -30,6 +30,14 @@ Item {
   property var activeCurlJob: null
   property var queuedCurlJob: null
 
+  // Suggestions while typing (Oxford autocomplete)
+  property var suggestions: []
+  property string pendingPrefix: ""
+  property var suggestRun: null
+  readonly property int maxSuggestionCacheEntries: 100
+  property var suggestionCache: ({})
+  property var suggestionCacheOrder: []
+
   readonly property string cacheDir: {
     var xdg = Quickshell.env("XDG_CACHE_HOME")
     var base = (xdg && String(xdg).trim() !== "") ? String(xdg).trim() : (String(Quickshell.env("HOME") || "") + "/.cache")
@@ -82,6 +90,54 @@ Item {
     audioProcess.running = false
     audioProcess.command = ["mpv", "--no-video", "--really-quiet", "--", cleanUrl]
     audioProcess.running = true
+  }
+
+  function normalizePrefix(text) {
+    return Model.cleanWord(text).toLowerCase()
+  }
+
+  function requestSuggestions(text) {
+    var prefix = root.normalizePrefix(text)
+    root.pendingPrefix = prefix
+    if (prefix.length < Model.MIN_AUTOCOMPLETE_CHARS) {
+      suggestTimer.stop()
+      root.suggestions = []
+      return
+    }
+    if (Object.prototype.hasOwnProperty.call(root.suggestionCache, prefix)) {
+      suggestTimer.stop()
+      root.suggestions = root.suggestionCache[prefix]
+      return
+    }
+    suggestTimer.restart()
+  }
+
+  function clearSuggestions() {
+    suggestTimer.stop()
+    root.pendingPrefix = ""
+    root.suggestions = []
+  }
+
+  function cacheSuggestions(prefix, list) {
+    var cache = Object.assign({}, root.suggestionCache)
+    var order = root.suggestionCacheOrder.filter(function(p) { return p !== prefix })
+    order.push(prefix)
+    cache[prefix] = list
+    while (order.length > root.maxSuggestionCacheEntries) {
+      delete cache[order.shift()]
+    }
+    root.suggestionCache = cache
+    root.suggestionCacheOrder = order
+  }
+
+  function startSuggestionFetch() {
+    var prefix = root.pendingPrefix
+    if (prefix.length < Model.MIN_AUTOCOMPLETE_CHARS) return
+    // One request at a time; when it ends, onExited fetches the newest prefix.
+    if (suggestProcess.running) return
+    root.suggestRun = { prefix: prefix, text: "", streamDone: false, exited: false, exitCode: 0 }
+    suggestProcess.command = Model.buildAutocompleteCurlArgs(prefix)
+    suggestProcess.running = true
   }
 
   function clearRecent() {
@@ -467,6 +523,57 @@ Item {
       job.exitCode = exitCode
       job.exited = true
       root.maybeCompleteCurl(job)
+    }
+  }
+
+  function finishSuggestionFetch(run) {
+    if (!run || run !== root.suggestRun || !run.streamDone || !run.exited) return
+    root.suggestRun = null
+    if (run.exitCode === 0) {
+      var list = Model.parseAutocompleteJson(run.text)
+      root.cacheSuggestions(run.prefix, list)
+      if (run.prefix === root.pendingPrefix) {
+        root.suggestions = list
+      }
+    }
+    // The user kept typing while this ran: fetch the newest prefix.
+    var pending = root.pendingPrefix
+    if (pending !== run.prefix && pending.length >= Model.MIN_AUTOCOMPLETE_CHARS &&
+        !Object.prototype.hasOwnProperty.call(root.suggestionCache, pending)) {
+      Qt.callLater(root.startSuggestionFetch)
+    }
+  }
+
+  Timer {
+    id: suggestTimer
+    interval: 200
+    repeat: false
+    onTriggered: root.startSuggestionFetch()
+  }
+
+  Process {
+    id: suggestProcess
+    running: false
+    command: []
+
+    stdout: StdioCollector {
+      id: suggestCollector
+      waitForEnd: true
+      onStreamFinished: {
+        var run = root.suggestRun
+        if (!run) return
+        run.text = String(suggestCollector.text || "")
+        run.streamDone = true
+        root.finishSuggestionFetch(run)
+      }
+    }
+
+    onExited: function(exitCode, exitStatus) {
+      var run = root.suggestRun
+      if (!run) return
+      run.exitCode = exitCode
+      run.exited = true
+      root.finishSuggestionFetch(run)
     }
   }
 

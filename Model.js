@@ -348,6 +348,58 @@ function buildCurlArgsForUrls(urls) {
   return args;
 }
 
+// ---------------------------------------------------------------------------
+// Autocomplete (suggestions while typing), same source as Oxford's search box
+// ---------------------------------------------------------------------------
+
+var OXFORD_AUTOCOMPLETE_BASE = "https://www.oxfordlearnersdictionaries.com/autocomplete/english/?q=";
+var MAX_AUTOCOMPLETE_BYTES = 65536;
+var MAX_AUTOCOMPLETE_RESULTS = 10;
+var MIN_AUTOCOMPLETE_CHARS = 2;
+
+function buildAutocompleteUrl(prefix) {
+  return OXFORD_AUTOCOMPLETE_BASE + encodeURIComponent(String(prefix || "").trim()) +
+    "&contentType=" + encodeURIComponent("application/json; charset=utf-8");
+}
+
+// Small, fast, fixed endpoint: no redirects, short timeouts, tiny size cap, fail on HTTP errors.
+function buildAutocompleteCurlArgs(prefix) {
+  return [
+    "curl", "-sS", "-f", "--compressed",
+    "--proto", "=https",
+    "--connect-timeout", "4",
+    "--max-time", "5",
+    "--max-filesize", String(MAX_AUTOCOMPLETE_BYTES),
+    "-A", OXFORD_USER_AGENT,
+    "-H", "Accept: application/json",
+    "--url", buildAutocompleteUrl(prefix)
+  ];
+}
+
+function parseAutocompleteJson(text) {
+  var raw = String(text || "");
+  if (raw.length === 0 || raw.length > MAX_AUTOCOMPLETE_BYTES) return [];
+  var data;
+  try {
+    data = JSON.parse(raw);
+  } catch (e) {
+    return [];
+  }
+  if (!data || typeof data !== "object" || !Array.isArray(data.results)) return [];
+
+  var out = [];
+  for (var i = 0; i < data.results.length && out.length < MAX_AUTOCOMPLETE_RESULTS; i++) {
+    var item = data.results[i];
+    if (!item || typeof item.searchtext !== "string") continue;
+    if (/[<>]/.test(item.searchtext)) continue;
+    var word = cleanText(item.searchtext);
+    if (word.length === 0 || word.length > 64 || /[<>]/.test(word)) continue;
+    if (out.indexOf(word) !== -1) continue;
+    out.push(word);
+  }
+  return out;
+}
+
 function extractCurlResponse(rawStdout) {
   var text = String(rawStdout || "");
   var markerRegex = /(?:^|\r?\n)__OMARCHY_HTTP_STATUS__:(\d{3})\s*$/;
