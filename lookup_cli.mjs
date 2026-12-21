@@ -56,6 +56,8 @@ export function loadFromCache(cachePath) {
   try {
     const raw = fs.readFileSync(cachePath, "utf8");
     const parsed = JSON.parse(raw);
+    // Cache files written before multi-entry support lack other parts of speech.
+    if (Model.isLegacyCachePayload(parsed)) return null;
     return Model.validateCachedPayload(parsed);
   } catch (err) {
     process.stderr.write(`Warning: Failed to read from cache: ${err.message}\n`);
@@ -102,6 +104,24 @@ export function fetchOxfordHtml(term) {
   }
 }
 
+export function fetchRelatedEntries(html) {
+  const urls = Model.parseRelatedEntryUrls(html);
+  if (urls.length === 0) return [];
+  const args = Model.buildCurlArgsForUrls(urls);
+  try {
+    const stdout = execFileSync(args[0], args.slice(1), {
+      encoding: "utf8",
+      maxBuffer: (Model.MAX_HTML_BYTES + 65536) * urls.length,
+    });
+    return Model.extractCurlResponses(stdout)
+      .filter((resp) => resp.httpCode === 200)
+      .map((resp) => Model.parseDictionaryHtml(resp.body, ""));
+  } catch (err) {
+    process.stderr.write(`Warning: Failed to fetch other parts of speech: ${err.message}\n`);
+    return [];
+  }
+}
+
 export function lookupWord(term, { useCache = true, cacheDir = null } = {}) {
   const trimmed = String(term || "").trim();
   if (!trimmed) {
@@ -128,8 +148,10 @@ export function lookupWord(term, { useCache = true, cacheDir = null } = {}) {
     if (!htmlContent) {
       return { found: false, term: trimmed, error: "Word not found", suggestions: [] };
     }
-    const result = Model.parseDictionaryHtml(htmlContent, trimmed);
-    if (result.found && useCache) {
+    const primary = Model.parseDictionaryHtml(htmlContent, trimmed);
+    if (!primary.found) return primary;
+    const result = Model.combineEntries(primary, fetchRelatedEntries(htmlContent));
+    if (useCache) {
       saveToCache(result, cacheFile);
     }
     return result;

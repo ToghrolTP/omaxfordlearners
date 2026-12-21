@@ -189,7 +189,7 @@ Item {
   function launchCurlJob(job) {
     if (!job || job.seq !== root.lookupSeq) return
     root.activeCurlJob = job
-    curlProcess.command = Model.buildCurlArgs(job.term)
+    curlProcess.command = job.relatedUrls ? Model.buildCurlArgsForUrls(job.relatedUrls) : Model.buildCurlArgs(job.term)
     curlProcess.running = true
   }
 
@@ -209,6 +209,11 @@ Item {
     }
 
     if (job.seq !== root.lookupSeq) return
+
+    if (job.relatedUrls) {
+      root.completeRelatedFetch(job)
+      return
+    }
 
     if (job.exitCode !== 0) {
       root.loading = false
@@ -232,11 +237,62 @@ Item {
     }
 
     var parsed = Model.parseDictionaryHtml(resp.body, job.term)
-    if (parsed.found && root.cacheEnabled) {
-      root.putMemoryCache(job.key, parsed)
-      root.enqueueCacheWrite(job.cachePath, parsed)
+    if (!parsed.found) {
+      root.finishWithResult(parsed, job.seq)
+      return
     }
-    root.finishWithResult(parsed, job.seq)
+
+    // Other parts of speech (e.g. "tail" verb) are separate Oxford pages.
+    var relatedUrls = Model.parseRelatedEntryUrls(resp.body)
+    if (relatedUrls.length > 0) {
+      root.startRelatedFetch(job, parsed, relatedUrls)
+      return
+    }
+    root.storeAndFinish(job, Model.combineEntries(parsed, []))
+  }
+
+  function storeAndFinish(job, result) {
+    if (root.cacheEnabled) {
+      root.putMemoryCache(job.key, result)
+      root.enqueueCacheWrite(job.cachePath, result)
+    }
+    root.finishWithResult(result, job.seq)
+  }
+
+  function startRelatedFetch(job, primary, urls) {
+    var relatedJob = {
+      seq: job.seq,
+      term: job.term,
+      key: job.key,
+      cachePath: job.cachePath,
+      primary: primary,
+      relatedUrls: urls,
+      stdoutDone: false,
+      stderrDone: false,
+      exited: false,
+      exitCode: 0,
+      stdoutText: "",
+      stderrText: ""
+    }
+    // The process has just exited; relaunch on the next tick.
+    Qt.callLater(function() { root.launchCurlJob(relatedJob) })
+  }
+
+  function completeRelatedFetch(job) {
+    if (job.exitCode !== 0) {
+      // Show the main entry anyway, but do not cache an incomplete result.
+      console.warn("[omaxfordlearners] Failed to fetch other parts of speech for " + job.term + ": " + String(job.stderrText || "").trim())
+      root.finishWithResult(Model.combineEntries(job.primary, []), job.seq)
+      return
+    }
+    var extras = []
+    var responses = Model.extractCurlResponses(job.stdoutText)
+    for (var i = 0; i < responses.length; i++) {
+      if (responses[i].httpCode === 200) {
+        extras.push(Model.parseDictionaryHtml(responses[i].body, ""))
+      }
+    }
+    root.storeAndFinish(job, Model.combineEntries(job.primary, extras))
   }
 
   function lookup(term) {
@@ -312,7 +368,8 @@ Item {
       if (raw !== "") {
         try {
           var parsed = JSON.parse(raw)
-          var validated = Model.validateCachedPayload(parsed)
+          // Legacy cache files lack other parts of speech: refetch them.
+          var validated = Model.isLegacyCachePayload(parsed) ? null : Model.validateCachedPayload(parsed)
           if (validated) {
             root.putMemoryCache(job.key, validated)
             root.finishWithResult(validated, job.seq)
