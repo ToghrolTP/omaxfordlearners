@@ -443,6 +443,29 @@ function cacheFilename(term, md5Hex) {
   return cleanKey + "_" + digest + ".json";
 }
 
+// Inflected forms ("got", "went", "mice") have no definition of their own, only a
+// cross-reference such as "past tense, past participle of get".
+function parseXrefSense(block) {
+  if (!/<span class="xrefs"/.test(block)) return null;
+  var prefixMatch = block.match(/<span class="prefix"[^>]*>([\s\S]*?)<\/span>/);
+  var targets = [];
+  var xhRegex = /<span class="xh"[^>]*>([\s\S]*?)<\/span>/g;
+  var m;
+  while ((m = xhRegex.exec(block)) !== null) {
+    var t = cleanText(m[1]);
+    if (t) targets.push(t);
+  }
+  var prefix = prefixMatch ? cleanText(prefixMatch[1]) : "";
+  var definition = (prefix + " " + targets.join(", ")).trim();
+  if (!definition) return null;
+
+  var sense = { definition: definition, examples: [] };
+  if (targets.length > 0 && isValidWord(targets[0])) {
+    sense.see = targets[0];
+  }
+  return sense;
+}
+
 function parseDictionaryHtml(htmlContent, term) {
   var html = String(htmlContent || "");
   if (html.length > MAX_HTML_BYTES) {
@@ -521,7 +544,14 @@ function parseDictionaryHtml(htmlContent, term) {
   while ((senseMatch = senseRegex.exec(html)) !== null) {
     var block = senseMatch[1];
     var defMatch = block.match(/<span class="def"[^>]*>([\s\S]*?)<\/span>/);
-    if (!defMatch) continue;
+    if (!defMatch) {
+      var xrefSense = parseXrefSense(block);
+      if (xrefSense) {
+        senses.push(xrefSense);
+        if (senses.length >= MAX_SENSES) break;
+      }
+      continue;
+    }
     var definition = cleanText(defMatch[1]);
 
     var senseGramMatch = block.match(/<span class="grammar"[^>]*>([\s\S]*?)<\/span>/);
@@ -611,8 +641,10 @@ function combineEntries(primary, extras) {
   return result;
 }
 
+// Older versions wrote files without `entries`, or with no senses for inflected
+// forms like "got"; treat both as a miss so they are fetched again.
 function isLegacyCachePayload(obj) {
-  return !obj || !Array.isArray(obj.entries);
+  return !obj || !Array.isArray(obj.entries) || !Array.isArray(obj.senses) || obj.senses.length === 0;
 }
 
 function validateEntry(obj) {
@@ -654,6 +686,9 @@ function validateEntry(obj) {
     };
     if (typeof s.grammar === "string" && s.grammar.length > 0) {
       senseObj.grammar = s.grammar;
+    }
+    if (typeof s.see === "string" && isValidWord(s.see)) {
+      senseObj.see = s.see;
     }
     sensesOut.push(senseObj);
   }

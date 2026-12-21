@@ -371,4 +371,36 @@ assert.deepEqual([...parseAutocompleteJson("[1,2]")], []);
 const acMany = JSON.stringify({ results: Array.from({ length: 30 }, (_, i) => ({ searchtext: `word${i}` })) });
 assert.equal(parseAutocompleteJson(acMany).length, MAX_AUTOCOMPLETE_RESULTS);
 
+// Inflected forms ("got", "went", "mice"): senses with only a cross-reference, no def
+const gotHtml = `
+<h1 class="headword" id="got_h_1">got</h1> <span class="pos">verb</span>
+<ol class="sense_single"><li class="sense" id="got_sng_1"><span class="sensetop"><span class="xrefs" xt="ptppof"><span class="prefix">past tense, past participle of</span> <a class="Ref" href="https://www.oxfordlearnersdictionaries.com/definition/english/get"><span class="xr-g"><span class="xh">get</span></span></a></span></span></li></ol>`;
+const gotParsed = parseDictionaryHtml(gotHtml, "got");
+assert.equal(gotParsed.found, true);
+assert.equal(gotParsed.senses.length, 1);
+assert.equal(gotParsed.senses[0].definition, "past tense, past participle of get");
+assert.equal(gotParsed.senses[0].see, "get");
+assert.deepEqual([...gotParsed.senses[0].examples], []);
+
+// markup-shaped cross-reference target is dropped, the text line is kept
+const badXref = parseDictionaryHtml(gotHtml.replace('<span class="xh">get</span>', '<span class="xh">&lt;img src=x&gt;</span>'), "got");
+assert.equal(badXref.senses.length, 1);
+assert.equal(badXref.senses[0].see, undefined);
+
+// a sense with a real definition does not get a "see" link from inner xrefs
+const defWithXref = parseDictionaryHtml(`<h1 class="headword">tail</h1><span class="pos">noun</span>
+<li class="sense"><span class="def">the back part</span><span class="xrefs"><span class="prefix">see also</span><span class="xh">tailback</span></span></li>`, "tail");
+assert.equal(defWithXref.senses[0].definition, "the back part");
+assert.equal(defWithXref.senses[0].see, undefined);
+
+// cache keeps a safe "see" and drops an unsafe one
+const gotCached = validateCachedPayload(JSON.parse(JSON.stringify(combineEntries(gotParsed, []))));
+assert.equal(gotCached.senses[0].see, "get");
+assert.equal(gotCached.entries[0].senses[0].see, "get");
+const badSee = validateCachedPayload({ found: true, term: "x", pos: "verb", entries: [], senses: [{ definition: "d", see: "<b>" }] });
+assert.equal(badSee.senses[0].see, undefined);
+
+// a cached result with no senses (written by the old parser) is refetched
+assert.equal(isLegacyCachePayload({ found: true, term: "got", senses: [], entries: [{ senses: [] }] }), true);
+
 console.log("All Model.js parsing, cache, security, and sanitization tests passed!");

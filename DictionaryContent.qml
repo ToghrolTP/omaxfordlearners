@@ -572,6 +572,24 @@ Column {
                 }
               }
 
+              // Cross-reference for inflected forms ("got" -> get). `see` is
+              // validated by Model.isValidWord, so it holds no markup.
+              Row {
+                leftPadding: Style.space(30)
+                visible: Boolean(modelData.see)
+
+                Button {
+                  iconText: Model.GLYPH_ARROW_RIGHT
+                  text: modelData.see || ""
+                  tooltipText: "Look up " + (modelData.see || "")
+                  bordered: true
+                  fontSize: Style.font.caption
+                  horizontalPadding: Style.space(8)
+                  verticalPadding: Style.space(3)
+                  onClicked: root.searchWord(modelData.see)
+                }
+              }
+
               // Examples
               Column {
                 width: parent.width
