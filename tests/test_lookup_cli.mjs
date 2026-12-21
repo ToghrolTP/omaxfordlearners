@@ -31,6 +31,9 @@ try {
     senses: [{ grammar: "[c]", definition: "a trial", examples: [] }],
     word_origin: null,
   };
+  payload.entries = [
+    { term: payload.term, pos: payload.pos, pronunciation: payload.pronunciation, senses: payload.senses, word_origin: null },
+  ];
   const cachePath = getCachePath("test", tempDir);
   saveToCache(payload, cachePath);
   assert.equal(fs.existsSync(cachePath), true);
@@ -59,12 +62,18 @@ try {
       },
       senses: [{ definition: "x", examples: [] }],
       word_origin: null,
+      entries: [],
     },
     unsafePath
   );
   const loadedUnsafe = loadFromCache(unsafePath);
   assert.equal(loadedUnsafe.pronunciation.uk.audio, null);
   assert.equal(loadedUnsafe.pronunciation.us.audio, "https://secure.example.com/a.mp3");
+
+  // 2b. Legacy single-entry cache files are treated as a miss so other parts of speech get fetched
+  const legacyPath = getCachePath("legacy", tempDir);
+  saveToCache({ found: true, term: "legacy", pos: "noun", senses: [{ definition: "x", examples: [] }] }, legacyPath);
+  assert.equal(loadFromCache(legacyPath), null);
 
   // 3. Invalid binary and HTML-markup inputs return sanitized error payloads
   const binaryData = "\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR\x00\x00\x04\x00";
@@ -86,7 +95,7 @@ try {
     encoding: "utf8",
   });
   const clearParsed = JSON.parse(clearOut);
-  assert.equal(clearParsed.cleared, 2);
+  assert.equal(clearParsed.cleared, 3);
   assert.equal(clearCache(tempDir), 0);
 
   // 5. --help exits 0 and missing word exits non-zero
